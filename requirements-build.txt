@@ -1,0 +1,3 @@
+# exeを作るとき(GitHub Actions)だけ使う道具。アプリを動かすだけなら不要です。
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
