@@ -1,0 +1,18 @@
+# 依存(pip)とGitHub Actionsの新版が出たら、更新の提案(プルリクエスト)を自動で作る。
+# 版を固定したままだと古くなるので、その対策。月1回。
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      python-packages:
+        patterns: ["*"]
