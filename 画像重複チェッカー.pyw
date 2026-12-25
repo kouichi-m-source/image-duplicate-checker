@@ -951,6 +951,8 @@ class App(tk.Tk):
         self._group_frames = []
 
     def _render_page(self):
+        # 削除・移動で空になったグループは、ページの区切りがずれないように
+        # _all_groups には残したまま、表示と件数からだけ除く。
         total_groups = len(self._all_groups)
         total_pages = max(1, (total_groups + GROUPS_PER_PAGE - 1) // GROUPS_PER_PAGE)
         self._current_page = max(0, min(self._current_page, total_pages - 1))
@@ -960,20 +962,31 @@ class App(tk.Tk):
         self._clear_results()
         total_imgs_page = sum(len(g) for g in page_groups)
         for offset, group in enumerate(page_groups):
+            if not group:
+                continue
             gi = start + offset + 1
             self._create_group_placeholder(gi, group)
         self._set_progress_line(
             'render',
-            f'サムネイル表示: {start + 1}〜{end}グループ目 / 全{total_groups}グループ'
+            f'サムネイル表示: {start + 1}〜{end}グループ目 / 全{self._count_groups()}グループ'
             f'(このページ{total_imgs_page}枚、表示分のみ順次読み込み)')
         self.progress.config(maximum=1, value=1)
         self._set_busy(False)
-        self.pager_var.set(f'ページ {self._current_page + 1} / {total_pages}(全{total_groups}グループ)')
+        self._update_pager_label()
         self.pager_prev_btn.config(state='normal' if self._current_page > 0 else 'disabled')
         self.pager_next_btn.config(state='normal' if self._current_page < total_pages - 1 else 'disabled')
         self.canvas.yview_moveto(0)
         self.after(30, self._check_visible_groups)
         self.after(250, self._poll_visible_groups)
+
+    def _count_groups(self):
+        return sum(1 for g in self._all_groups if g)
+
+    def _update_pager_label(self):
+        if not self._all_groups:
+            return
+        total_pages = max(1, (len(self._all_groups) + GROUPS_PER_PAGE - 1) // GROUPS_PER_PAGE)
+        self.pager_var.set(f'ページ {self._current_page + 1} / {total_pages}(全{self._count_groups()}グループ)')
 
     def _go_prev_page(self):
         if self._current_page > 0:
@@ -1033,6 +1046,9 @@ class App(tk.Tk):
     def _populate_group(self, gframe):
         if gframe._populated:
             return
+        self._prune_missing(gframe)
+        if not gframe.winfo_exists():
+            return
         gframe._populated = True
         gi = gframe._group_index
         group = gframe._group_data
@@ -1042,6 +1058,7 @@ class App(tk.Tk):
         gframe.configure(height=1)
         header = ttk.Label(gframe, text=f'グループ {gi} ({len(group)}枚)', font=('', 10, 'bold'))
         header.pack(anchor='w', padx=4, pady=(4, 0))
+        gframe._header = header
         _canvas, row_frame = self._create_hscroll_row(gframe)
         compact = self.compact_var.get()
         for item in group:
@@ -1193,6 +1210,7 @@ class App(tk.Tk):
 
     def _auto_select_group(self, group_frame):
         """このグループの中で先頭(=一番サイズが大きい)以外を選択する。"""
+        self._prune_missing(group_frame)
         entries = [e for e in self.card_widgets if e['group_frame'] is group_frame]
         for i, e in enumerate(entries):
             e['var'].set(i != 0)
@@ -1202,8 +1220,10 @@ class App(tk.Tk):
         未読み込み(プレースホルダー)のグループは先に読み込んでから処理する。"""
         pending = list(self._group_frames)
 
+        frames = self._group_frames
+
         def _do_select():
-            for gf in self._group_frames:
+            for gf in list(frames):
                 if gf.winfo_exists():
                     self._auto_select_group(gf)
 
@@ -1214,6 +1234,10 @@ class App(tk.Tk):
         self._set_busy(True)
 
         def _step():
+            # 処理の途中でページ移動などが起きたら、別の画面は選択しない。
+            if self._group_frames is not frames:
+                self._set_busy(False)
+                return
             if not pending:
                 self._set_busy(False)
                 _do_select()
@@ -1251,9 +1275,12 @@ class App(tk.Tk):
             messagebox.showinfo(APP_TITLE, '対象のグループがありません。')
             return
         for gf in frames:
+            if not gf.winfo_exists():
+                continue
             if not gf._populated:
                 self._populate_group(gf)
-            self._auto_select_group(gf)
+            if gf.winfo_exists():
+                self._auto_select_group(gf)
 
     def _get_selected_entries(self):
         """現在のページで選択されているものだけでなく、
@@ -1268,35 +1295,53 @@ class App(tk.Tk):
         return live + others
 
     def _remove_entries_from_ui(self, entries):
-        touched_groups = set()
-        for e in entries:
-            self._selected_paths.discard(e['path'])
-            if e.get('card') is None:
-                # 別ページにあり、現在は表示されていない画像。
-                continue
-            try:
-                e['card'].destroy()
-            except tk.TclError:
-                pass
-            if e in self.card_widgets:
-                self.card_widgets.remove(e)
-            touched_groups.add(id(e['group_frame']))
+        self._forget_paths({e['path'] for e in entries})
 
-        remaining_by_group = {}
+    def _prune_missing(self, group_frame):
+        if not group_frame.winfo_exists():
+            return
+        missing = {item[0] for item in group_frame._group_data if not item[0].exists()}
+        if missing:
+            self._forget_paths(missing)
+
+    def _forget_paths(self, paths):
+        """削除・移動した(または無くなった)画像を、選択状態・スキャン結果・
+        グループ・画面のすべてから取り除く。どれかに残ると、再描画で復活して
+        「最大以外を選択」の基準になり、残すべき画像まで選ばれてしまう。
+        残り1枚になったグループは、重複ではなくなるので一覧から外す。"""
+        if not paths:
+            return
+        paths = set(paths)
+        self._scan_items = [item for item in self._scan_items if item[0] not in paths]
+
+        # グループは表示側と同じリストを共有しているので、中身だけを書き換える。
+        for group in self._all_groups:
+            if not any(item[0] in paths for item in group):
+                continue
+            group[:] = [item for item in group if item[0] not in paths]
+            if len(group) < 2:
+                paths.update(item[0] for item in group)
+                group.clear()
+
+        self._selected_paths.difference_update(paths)
+        for e in [e for e in self.card_widgets if e['path'] in paths]:
+            e['card'].destroy()
+            self.card_widgets.remove(e)
+
+        for gf in list(self._group_frames):
+            if not gf._group_data:
+                gf.destroy()
+                self._group_frames.remove(gf)
+            elif gf.winfo_exists() and not gf._populated:
+                gf._placeholder_label.config(
+                    text=f'グループ {gf._group_index} ({len(gf._group_data)}枚) - スクロールすると読み込みます')
         for e in self.card_widgets:
-            remaining_by_group.setdefault(id(e['group_frame']), []).append(e)
+            gf = e['group_frame']
+            gf._header.config(text=f'グループ {gf._group_index} ({len(gf._group_data)}枚)')
 
-        for e in entries:
-            gf = e.get('group_frame')
-            if gf is None:
-                continue
-            gid = id(gf)
-            if gid in touched_groups and not remaining_by_group.get(gid):
-                try:
-                    gf.destroy()
-                except tk.TclError:
-                    pass
-                touched_groups.discard(gid)
+        self.regroup_btn.config(
+            state='normal' if self._scan_items and str(self.scan_btn.cget('state')) == 'normal' else 'disabled')
+        self._update_pager_label()
 
     def _delete_selected(self):
         entries = self._get_selected_entries()
