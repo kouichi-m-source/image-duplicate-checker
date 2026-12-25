@@ -19,6 +19,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageTk, ImageDraw, ImageFilter
 import imagehash
+import numpy as np  # imagehash が必要とするので、必ず一緒に入る
 
 try:
     from send2trash import send2trash
@@ -67,6 +68,33 @@ def get_icon_path():
     return None
 
 
+def _has_transparency(im):
+    """透明(半透明を含む)の画素がある画像かどうか。"""
+    if im.mode in ('RGBA', 'LA', 'PA', 'RGBa', 'La'):
+        return True
+    return im.mode in ('RGB', 'L', 'P', '1') and 'transparency' in im.info
+
+
+def _perceptual_hash(im):
+    """白背景で作ったpHashと黒背景で作ったpHashを2段に重ねて返す。
+
+    透明部分をそのままRGBに変換すると黒くなることが多く、透明背景に黒い図形を
+    描いた画像が、形に関係なく「真っ黒」で一致してしまう。どちらか一方の背景
+    だけでは同じ色の図形が消えるので、白と黒の両方で比べる。
+    透明の無い画像は、2段とも同じ値になる(判定はこれまでと変わらない)。"""
+    if _has_transparency(im):
+        rgba = im.convert('RGBA')
+        if rgba.getchannel('A').getextrema()[0] < 255:
+            hashes = [
+                imagehash.phash(Image.alpha_composite(
+                    Image.new('RGBA', rgba.size, color), rgba).convert('RGB'))
+                for color in ((255, 255, 255, 255), (0, 0, 0, 255))
+            ]
+            return imagehash.ImageHash(np.stack([h.hash for h in hashes]))
+    h = imagehash.phash(im.convert('RGB'))
+    return imagehash.ImageHash(np.stack([h.hash, h.hash]))
+
+
 class _GroupingMixin:
     """ハッシュ計算済みのitems一覧から、しきい値に基づいて類似画像のグループを
     作る処理。ファイルの読み込み(スキャン)そのものとは独立しているので、
@@ -92,10 +120,7 @@ class _GroupingMixin:
             if ra != rb:
                 parent[ra] = rb
 
-        try:
-            self._compare_with_numpy(items, union)
-        except ImportError:
-            self._compare_naive(items, union)
+        self._compare_with_numpy(items, union)
 
         if self._cancel:
             return []
@@ -111,31 +136,19 @@ class _GroupingMixin:
         groups.sort(key=len, reverse=True)
         return groups
 
-    def _compare_naive(self, items, union):
-        n = len(items)
-        total_pairs = n * (n - 1) // 2
-        done_pairs = 0
-        for i in range(n):
-            for j in range(i + 1, n):
-                if self._cancel:
-                    return
-                dist = items[i][1] - items[j][1]
-                if dist <= self.threshold:
-                    union(i, j)
-                done_pairs += 1
-                if done_pairs % 2000 == 0:
-                    self.q.put(('compare_progress', (done_pairs, total_pairs)))
-
     def _compare_with_numpy(self, items, union):
         """総当たり比較は件数が多いと件数の2乗で時間がかかり、データ数が非常に
         多いフォルダでは実質的に終わらなくなってしまう。ここでは同じ総当たり判定を
         numpyの行列演算(BLAS)にまとめて計算することで、同じ正確さのまま
         大幅に高速化している(近似ではなく厳密な総当たり判定のまま)。"""
-        import numpy as np
         n = len(items)
-        A = np.array([it[1].hash.flatten() for it in items]).astype(np.float32)
-        rowsum = A.sum(axis=1)
-        AT = A.T.copy()
+        if n == 0:
+            return
+        # 白背景と黒背景のハッシュ。両方ともしきい値以内の組だけを同じとみなす。
+        backgrounds = []
+        for k in (0, 1):
+            A = np.array([it[1].hash[k].flatten() for it in items]).astype(np.float32)
+            backgrounds.append((A, A.sum(axis=1), A.T.copy()))
         target_cells = 20000000
         block = max(1, min(2048, target_cells // max(n, 1)))
         done = 0
@@ -143,9 +156,9 @@ class _GroupingMixin:
             if self._cancel:
                 return
             end = min(start + block, n)
-            sub = A[start:end]
-            dot = sub @ AT
-            dist = rowsum[start:end, None] + rowsum[None, :] - 2 * dot
+            dist = np.maximum(*(
+                rowsum[start:end, None] + rowsum[None, :] - 2 * (A[start:end] @ AT)
+                for A, rowsum, AT in backgrounds))
             for local_i in range(end - start):
                 gi = start + local_i
                 if gi + 1 >= n:
@@ -222,8 +235,8 @@ class ScanWorker(_GroupingMixin, threading.Thread):
         表示する際に画像を再度デコードし直す必要がなくなり、体感速度が大きく改善する。"""
         try:
             im = Image.open(p)
+            h = _perceptual_hash(im)
             im = im.convert('RGB')
-            h = imagehash.phash(im)
             w, ht = im.size
             thumb = im.copy()
             thumb.thumbnail(THUMB_SIZE)
