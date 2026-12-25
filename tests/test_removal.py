@@ -4,6 +4,7 @@
 画面(Tk)を使うため、ディスプレイのある環境で実行してください。
 使うのは一時フォルダに作る仮の画像だけです。
 """
+import gc
 import importlib.machinery
 import importlib.util
 import os
@@ -20,6 +21,15 @@ _SRC = Path(__file__).resolve().parent.parent / '画像重複チェッカー.pyw
 _loader = importlib.machinery.SourceFileLoader('checker', str(_SRC))
 checker = importlib.util.module_from_spec(importlib.util.spec_from_loader('checker', _loader))
 _loader.exec_module(checker)
+
+
+def close(test):
+    """画面を閉じて、この場(メインスレッド)で後片付けまで済ませる。
+    残しておくと、次のテストの読み込みスレッドが古い画面の部品を回収して
+    異常終了することがある。"""
+    test.app.destroy()
+    del test.app
+    gc.collect()
 
 
 class RemovalTest(unittest.TestCase):
@@ -42,7 +52,7 @@ class RemovalTest(unittest.TestCase):
             self.addCleanup(p.stop)
 
         self.app = checker.App()
-        self.addCleanup(self.app.destroy)
+        self.addCleanup(close, self)
         self.app.threshold_var.set(5)
         self.app.folder_var.set(str(self.dir))
         self.app._start_scan()
