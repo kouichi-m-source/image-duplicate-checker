@@ -37,6 +37,7 @@ Windowsでは、**[Releases](../../releases)** から `ImageDuplicateChecker.exe
 - Windows
 - Python 3.x
 - ライブラリ(Pillow, imagehash, send2trash)
+- `画像重複チェッカー.pyw`、`image_compare.py`、`ui_parts.py` の3ファイルを同じフォルダに置いてください
 
 ```
 pip install -r requirements.txt
