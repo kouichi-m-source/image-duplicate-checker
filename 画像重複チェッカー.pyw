@@ -905,9 +905,17 @@ class App(tk.Tk):
         if self.worker and self.worker.is_alive():
             self._stop_scan_early()
 
+    # 1回の確認で処理する通知の上限。通知が続いても画面の操作を受け付けられるようにする。
+    MAX_MESSAGES_PER_POLL = 500
+
     def _poll_queue(self):
-        try:
-            kind, payload = self.q.get_nowait()
+        """ワーカーから届いた通知を、たまっている分まとめて処理する。
+        (1回に1件ずつだと、枚数が多いほど画面がワーカーより大きく遅れる)"""
+        for _ in range(self.MAX_MESSAGES_PER_POLL):
+            try:
+                kind, payload = self.q.get_nowait()
+            except queue.Empty:
+                break
             if kind == 'status':
                 self._set_progress_line('load', payload)
             elif kind == 'progress':
@@ -931,8 +939,6 @@ class App(tk.Tk):
                 self._scan_finished_ui()
                 self._set_busy(False)
                 return
-        except queue.Empty:
-            pass
         self.after(100, self._poll_queue)
 
     def _scan_finished_ui(self):
