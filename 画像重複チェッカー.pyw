@@ -15,9 +15,12 @@ import datetime
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from PIL import Image, ImageTk
+from PIL import ImageTk
 
-from image_compare import SUPPORTED_EXTS, ScanWorker, RegroupWorker
+from image_compare import (
+    SUPPORTED_EXTS, ScanWorker, RegroupWorker,
+    load_oriented, make_thumbnail, on_checkerboard,
+)
 from ui_parts import (
     APP_BG, CARD_BG, BORDER, TEXT, MUTED_TEXT, PRIMARY, ACCENT_BLUE, DANGER, NEUTRAL,
     RoundedButton, RoundedSlider,
@@ -662,16 +665,14 @@ class App(tk.Tk):
             try:
                 disp = thumb.copy()
                 disp.thumbnail((disp_size, disp_size))
-                photo = ImageTk.PhotoImage(disp)
+                photo = ImageTk.PhotoImage(on_checkerboard(disp))
             except Exception:
                 photo = None
 
         if photo is None:
             try:
-                im = Image.open(path)
-                im = im.convert('RGB')
-                im.thumbnail((disp_size, disp_size))
-                photo = ImageTk.PhotoImage(im)
+                im = make_thumbnail(load_oriented(path), (disp_size, disp_size))
+                photo = ImageTk.PhotoImage(on_checkerboard(im))
             except Exception:
                 photo = None
 

@@ -3,7 +3,7 @@ import os
 import threading
 import concurrent.futures
 from pathlib import Path
-from PIL import Image
+from PIL import Image, ImageDraw, ImageOps
 import imagehash
 import numpy as np  # imagehash が必要とするので、必ず一緒に入る
 
@@ -11,6 +11,9 @@ SUPPORTED_EXTS = {
     '.bmp', '.gif', '.jpg', '.png', '.tif', '.jpeg', '.tiff', '.webp'
 }
 THUMB_SIZE = (220, 220)
+# 透明部分の下に敷く市松模様の色(呼び名「ミスト」)
+CHECKER_COLORS = ('#E8E8E8', '#C4C4C4')
+CHECKER_SQUARE = 8
 
 
 def _has_transparency(im):
@@ -18,6 +21,37 @@ def _has_transparency(im):
     if im.mode in ('RGBA', 'LA', 'PA', 'RGBa', 'La'):
         return True
     return im.mode in ('RGB', 'L', 'P', '1') and 'transparency' in im.info
+
+
+def load_oriented(path):
+    """画像を開き、撮影情報(EXIF)の向きを反映して返す。ファイルは書き換えない。"""
+    im = Image.open(path)
+    try:
+        ImageOps.exif_transpose(im, in_place=True)
+    except Exception:
+        pass  # EXIFが壊れていても、向きを直さずに画像は扱う
+    return im
+
+
+def make_thumbnail(im, size):
+    """縮小画像を作る。透明のある画像は、市松模様を後で敷けるようRGBAのまま残す。"""
+    thumb = im.convert('RGBA' if _has_transparency(im) else 'RGB')
+    thumb.thumbnail(size)
+    return thumb
+
+
+def on_checkerboard(im):
+    """RGBA画像を市松模様の上に重ねる。それ以外はそのまま返す。"""
+    if im.mode != 'RGBA':
+        return im
+    board = Image.new('RGBA', im.size, CHECKER_COLORS[0])
+    draw = ImageDraw.Draw(board)
+    s = CHECKER_SQUARE
+    for y in range(0, im.height, s):
+        for x in range(((y // s + 1) % 2) * s, im.width, s * 2):
+            draw.rectangle([x, y, x + s - 1, y + s - 1], fill=CHECKER_COLORS[1])
+    board.alpha_composite(im)
+    return board.convert('RGB')
 
 
 def _perceptual_hash(im):
@@ -179,12 +213,10 @@ class ScanWorker(_GroupingMixin, threading.Thread):
         まとめて作っておく。ここで縮小画像も作成しておくことで、後で結果一覧に
         表示する際に画像を再度デコードし直す必要がなくなり、体感速度が大きく改善する。"""
         try:
-            im = Image.open(p)
+            im = load_oriented(p)
             h = _perceptual_hash(im)
-            im = im.convert('RGB')
             w, ht = im.size
-            thumb = im.copy()
-            thumb.thumbnail(THUMB_SIZE)
+            thumb = make_thumbnail(im, THUMB_SIZE)
             size_bytes = p.stat().st_size
             return (p, h, size_bytes, w, ht, thumb)
         except Exception:
