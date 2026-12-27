@@ -39,6 +39,12 @@ THUMB_SIZE_OPTIONS = {
     '大': 220,
 }
 GROUPS_PER_PAGE = 50
+SCOPE_VISIBLE = '表示グループ内'
+SCOPE_PAGE = 'このページのグループ'
+SCOPE_ALL = 'すべてのページの全グループ'
+# 白いボタン(薄い枠つき)。押せないときは文字を薄くする。
+WHITE_BUTTON = {'bg': CARD_BG, 'fg': TEXT, 'border': '#c9cbd0',
+                'disabled_bg': CARD_BG, 'disabled_fg': '#b5b8be'}
 
 
 def get_script_dir():
@@ -64,8 +70,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_TITLE)
-        self.geometry('800x750')
-        self.minsize(800, 500)
+        self.geometry('900x750')
+        self.minsize(900, 500)
         self._apply_window_icon()
         self.folder_var = tk.StringVar()
         self.recursive_var = tk.BooleanVar(value=True)
@@ -76,6 +82,7 @@ class App(tk.Tk):
         self._spinner_chars = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
         self._spinner_i = 0
         self._group_frames = []
+        self._refill_pending = False
         self._scan_items = []
         self._all_groups = []
         self._current_page = 0
@@ -134,6 +141,7 @@ class App(tk.Tk):
                          bordercolor=APP_BG, arrowcolor=TEXT)
         style.configure('Vertical.TScrollbar', background='#c9cbd0', troughcolor=APP_BG,
                          bordercolor=APP_BG, arrowcolor=TEXT)
+        style.map('TCombobox', fieldbackground=[('readonly', CARD_BG)])
         style.configure('CardText.TLabel', background=CARD_BG, foreground=TEXT)
         style.configure('ThreshText.TLabel', background=CARD_BG, foreground=MUTED_TEXT)
         style.configure('CardText.TRadiobutton', background=CARD_BG, foreground=TEXT, focuscolor=CARD_BG)
@@ -147,8 +155,8 @@ class App(tk.Tk):
         ttk.Label(row1, text='対象フォルダ:').pack(side='left')
         RoundedButton(row1, text='使い方', command=self._show_help, bg='#eef0f2', fg=MUTED_TEXT,
                       font=('', 9), radius=12, padx=10, pady=6).pack(side='right')
-        RoundedButton(row1, text='参照...', command=self._choose_folder, bg='#eef0f2', fg=TEXT,
-                      font=('', 10), radius=12, padx=14, pady=7).pack(side='right', padx=(0, 6))
+        RoundedButton(row1, text='①参照', command=self._choose_folder, bg=PRIMARY, fg='white',
+                      font=('', 10, 'bold'), radius=12, padx=14, pady=7).pack(side='right', padx=(0, 6))
         ttk.Checkbutton(row1, text='サブフォルダも含む', variable=self.recursive_var).pack(side='right', padx=(0, 10))
         entry = ttk.Entry(row1, textvariable=self.folder_var)
         entry.pack(side='left', fill='x', expand=True, padx=5)
@@ -161,9 +169,16 @@ class App(tk.Tk):
         thresh_inner.pack(fill='both', expand=True)
         self.thresh_label = ttk.Label(thresh_inner, text='', style='ThreshText.TLabel', anchor='w')
         self.thresh_label.pack(fill='x', anchor='w')
-        slider = RoundedSlider(thresh_inner, from_=0, to=20, variable=self.threshold_var,
+        slider_row = tk.Frame(thresh_inner, bg=CARD_BG)
+        slider_row.pack(anchor='e', pady=(4, 0))
+        tk.Label(slider_row, text='②', bg=CARD_BG, fg=TEXT, font=('', 11, 'bold')).pack(side='left', padx=(0, 6))
+        slider = RoundedSlider(slider_row, from_=0, to=20, variable=self.threshold_var,
                                 command=self._on_threshold_change, length=200)
-        slider.pack(anchor='e', pady=(4, 0))
+        slider.pack(side='left')
+        self.regroup_btn = RoundedButton(slider_row, text='更新', command=self._start_regroup,
+                                          font=('', 9), radius=8, padx=10, pady=3, **WHITE_BUTTON)
+        self.regroup_btn.pack(side='left', padx=(8, 0))
+        self.regroup_btn.configure(state='disabled')
         self._on_threshold_change(None)
 
         size_outer = tk.Frame(row2, bg=CARD_BG, highlightbackground=BORDER, highlightthickness=1, bd=0)
@@ -194,17 +209,12 @@ class App(tk.Tk):
 
         row3 = ttk.Frame(top)
         row3.pack(fill='x', pady=(8, 0))
-        self.scan_btn = RoundedButton(row3, text='スキャン開始', command=self._start_scan, bg=PRIMARY,
+        self.scan_btn = RoundedButton(row3, text='③スキャン開始', command=self._start_scan, bg=PRIMARY,
                                        fg='white', font=('', 11, 'bold'), radius=14, padx=16, pady=8)
         self.scan_btn.pack(side='right')
-        self.regroup_btn = RoundedButton(row3, text='この設定でグループ更新', command=self._start_regroup,
-                                          bg=ACCENT_BLUE, fg='white', font=('', 10, 'bold'), radius=14,
-                                          padx=12, pady=8)
-        self.regroup_btn.pack(side='right', padx=(0, 6))
-        self.regroup_btn.configure(state='disabled')
         self.stop_early_btn = RoundedButton(row3, text='打ち切って進む', command=self._stop_early_clicked,
-                                             bg=ACCENT_BLUE, fg='white', font=('', 9, 'bold'), radius=12,
-                                             padx=10, pady=6)
+                                             font=('', 9, 'bold'), radius=12, padx=10, pady=6,
+                                             **WHITE_BUTTON)
         self.stop_early_btn.pack(side='right', padx=(0, 6))
         self.stop_early_btn.configure(state='disabled')
         self.cancel_btn = RoundedButton(row3, text='中止', command=self._cancel_scan, bg=NEUTRAL,
@@ -226,10 +236,14 @@ class App(tk.Tk):
         self.pager_next_btn.configure(state='disabled')
         self.pager_var = tk.StringVar(value='')
         ttk.Label(pager_row, textvariable=self.pager_var, foreground=MUTED_TEXT).pack(side='left', padx=(12, 0))
-        self.page_select_btn = RoundedButton(pager_row, text='このページの全グループで最大以外を選択',
-                                              command=self._auto_select_page, bg=ACCENT_BLUE, fg='white',
-                                              font=('', 9, 'bold'), radius=10, padx=10, pady=5)
-        self.page_select_btn.pack(side='right')
+        self.scope_var = tk.StringVar(value=SCOPE_PAGE)
+        scope_box = ttk.Combobox(pager_row, textvariable=self.scope_var, state='readonly', width=24,
+                                  values=(SCOPE_VISIBLE, SCOPE_PAGE, SCOPE_ALL), font=('', 9))
+        scope_box.pack(side='right')
+        # ホイールでの意図しない切り替え(と一覧の同時スクロール)を防ぐ。
+        for seq in ('<MouseWheel>', '<Button-4>', '<Button-5>'):
+            scope_box.bind(seq, lambda _e: 'break')
+        ttk.Label(pager_row, text='一括選択範囲：').pack(side='right')
         self.compact_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(pager_row, text='コンパクト表示', variable=self.compact_var,
                          command=self._on_compact_change).pack(side='right', padx=(0, 10))
@@ -237,10 +251,10 @@ class App(tk.Tk):
         mid = ttk.Frame(self)
         mid.pack(fill='both', expand=True, padx=10)
         pin_width = self.scan_btn._bh
-        self.pin_select_btn = RoundedButton(mid, text='表\n示\nグ\nル\nー\nプ\n中\nの\n最\n大\n以\n外\nを\n選\n択',
-                                             command=self._auto_select_current_group, bg=ACCENT_BLUE,
+        self.pin_select_btn = RoundedButton(mid, text='\n'.join('最大ファイル以外を一括選択'),
+                                             command=self._auto_select_scope, bg=ACCENT_BLUE,
                                              fg='white', font=('', 10, 'bold'), radius=8,
-                                             fixed_width=pin_width)
+                                             fixed_width=pin_width, stretch_y=True)
         self.pin_select_btn.pack(side='right', fill='y', padx=(6, 0))
         self.canvas = tk.Canvas(mid, highlightthickness=0, bg=APP_BG)
         vscroll = ttk.Scrollbar(mid, orient='vertical', command=self.canvas.yview)
@@ -263,8 +277,8 @@ class App(tk.Tk):
         trash_label = '選択した画像をゴミ箱へ' if HAS_SEND2TRASH else '選択した画像を削除'
         RoundedButton(bottom, text='選択解除', command=self._clear_selection, bg=NEUTRAL, fg='white',
                       font=('', 11), radius=14).pack(side='right')
-        RoundedButton(bottom, text='選択した画像を移動...', command=self._move_selected, bg=ACCENT_BLUE,
-                      fg='white', font=('', 11, 'bold'), radius=14).pack(side='right', padx=6)
+        RoundedButton(bottom, text='選択した画像を移動...', command=self._move_selected,
+                      font=('', 11, 'bold'), radius=14, **WHITE_BUTTON).pack(side='right', padx=6)
         RoundedButton(bottom, text=trash_label, command=self._delete_selected, bg=DANGER, fg='white',
                       font=('', 11, 'bold'), radius=14).pack(side='right', padx=6)
 
@@ -366,14 +380,14 @@ class App(tk.Tk):
         messagebox.showinfo(APP_TITLE,
             f'【対応している拡張子】\n{exts}\n\n'
             '【使い方】\n'
-            '1. 「参照...」で対象フォルダを選ぶ(サブフォルダも含めるかはチェックで切り替え)\n'
-            '2. 「類似度のしきい値」で、どれくらい似ていたら同じグループとみなすかを調整する\n'
+            '1. 「①参照」で対象フォルダを選ぶ(サブフォルダも含めるかはチェックで切り替え)\n'
+            '2. 「②」の類似度のしきい値で、どれくらい似ていたら同じグループとみなすかを調整する\n'
             '   (値が小さいほど厳密に「そっくり」なものだけを拾う)\n'
-            '3. 「スキャン開始」でフォルダを読み込み、類似・重複画像をグループ化する\n'
-            '4. しきい値だけ変えて見直したい場合は、「この設定でグループ更新」を押すと\n'
+            '3. 「③スキャン開始」でフォルダを読み込み、類似・重複画像をグループ化する\n'
+            '4. しきい値だけ変えて見直したい場合は、しきい値の横の「更新」を押すと\n'
             '   フォルダの再読み込みをせずにグループだけ組み直せる\n'
-            '5. 各画像はクリックで選択(赤枠)、右端の固定ボタンや各グループの\n'
-            '   ボタンで「最大以外」をまとめて選択できる\n'
+            '5. 各画像はクリックで選択(赤枠)。右端の「最大ファイル以外を一括選択」で、\n'
+            '   「一括選択範囲」のグループをまとめて選択できる\n'
             '6. 選択した画像は「ゴミ箱へ」または「移動...」で整理する\n'
             '   (複数ページにまたがって選択しても、まとめて削除・移動できます)\n\n'
             'グループ数が多い場合は複数ページに分けて表示されます。')
@@ -506,43 +520,75 @@ class App(tk.Tk):
         self.card_widgets.clear()
         self._group_frames = []
 
-    def _render_page(self):
-        # 削除・移動で空になったグループは、ページの区切りがずれないように
-        # _all_groups には残したまま、表示と件数からだけ除く。
-        total_groups = len(self._all_groups)
-        total_pages = max(1, (total_groups + GROUPS_PER_PAGE - 1) // GROUPS_PER_PAGE)
-        self._current_page = max(0, min(self._current_page, total_pages - 1))
+    def _live_groups(self):
+        """残っているグループを (グループ番号, 中身) で返す。
+        番号はスキャン時のまま変えない(削除・移動で空になった番号は欠番)。"""
+        return [(i, g) for i, g in enumerate(self._all_groups, 1) if g]
+
+    def _total_pages(self):
+        return max(1, (self._count_groups() + GROUPS_PER_PAGE - 1) // GROUPS_PER_PAGE)
+
+    def _page_groups(self):
         start = self._current_page * GROUPS_PER_PAGE
-        end = min(start + GROUPS_PER_PAGE, total_groups)
-        page_groups = self._all_groups[start:end]
+        return self._live_groups()[start:start + GROUPS_PER_PAGE]
+
+    def _render_page(self):
+        self._current_page = max(0, min(self._current_page, self._total_pages() - 1))
         self._clear_results()
-        total_imgs_page = sum(len(g) for g in page_groups)
-        for offset, group in enumerate(page_groups):
-            if not group:
-                continue
-            gi = start + offset + 1
+        for gi, group in self._page_groups():
             self._create_group_placeholder(gi, group)
-        self._set_progress_line(
-            'render',
-            f'サムネイル表示: {start + 1}〜{end}グループ目 / 全{self._count_groups()}グループ'
-            f'(このページ{total_imgs_page}枚、表示分のみ順次読み込み)')
         self.progress.config(maximum=1, value=1)
         self._set_busy(False)
-        self._update_pager_label()
-        self.pager_prev_btn.config(state='normal' if self._current_page > 0 else 'disabled')
-        self.pager_next_btn.config(state='normal' if self._current_page < total_pages - 1 else 'disabled')
+        self._update_page_status()
         self.canvas.yview_moveto(0)
         self.after(30, self._check_visible_groups)
         self.after(250, self._poll_visible_groups)
 
+    def _refill_page(self):
+        """削除・移動で現在のページに空きができたら、後ろのグループを詰めて表示する。
+        読み込み済みのグループは作り直さないので、表示位置はほぼ保たれる。"""
+        self._refill_pending = False
+        if not self._all_groups:
+            return
+        if self._current_page >= self._total_pages():
+            self._render_page()
+            return
+        target = self._page_groups()
+        wanted = {gi for gi, _g in target}
+        # 前のページのグループが減ると、先頭のグループは前のページへ移る。
+        for gf in [gf for gf in self._group_frames if gf._group_index not in wanted]:
+            self.card_widgets[:] = [e for e in self.card_widgets if e['group_frame'] is not gf]
+            gf.destroy()
+            self._group_frames.remove(gf)
+        shown = {gf._group_index for gf in self._group_frames}
+        added = [(gi, g) for gi, g in target if gi not in shown]
+        for gi, group in added:
+            self._create_group_placeholder(gi, group)
+        self._update_page_status()
+        if added:
+            self.after(30, self._check_visible_groups)
+            self.after(250, self._poll_visible_groups)
+
     def _count_groups(self):
         return sum(1 for g in self._all_groups if g)
+
+    def _update_page_status(self):
+        page = self._page_groups()
+        if page:
+            images = sum(len(g) for _gi, g in page)
+            text = (f'サムネイル表示: グループ{page[0][0]}〜{page[-1][0]} / 全{self._count_groups()}({images}枚)')
+        else:
+            text = 'サムネイル表示: 残っているグループはありません'
+        self._set_progress_line('render', text)
+        self._update_pager_label()
+        self.pager_prev_btn.config(state='normal' if self._current_page > 0 else 'disabled')
+        self.pager_next_btn.config(
+            state='normal' if self._current_page < self._total_pages() - 1 else 'disabled')
 
     def _update_pager_label(self):
         if not self._all_groups:
             return
-        total_pages = max(1, (len(self._all_groups) + GROUPS_PER_PAGE - 1) // GROUPS_PER_PAGE)
-        self.pager_var.set(f'ページ {self._current_page + 1} / {total_pages}(全{self._count_groups()}グループ)')
+        self.pager_var.set(f'ページ {self._current_page + 1} / {self._total_pages()}(全{self._count_groups()}グループ)')
 
     def _go_prev_page(self):
         if self._current_page > 0:
@@ -550,8 +596,7 @@ class App(tk.Tk):
             self._render_page()
 
     def _go_next_page(self):
-        total_pages = max(1, (len(self._all_groups) + GROUPS_PER_PAGE - 1) // GROUPS_PER_PAGE)
-        if self._current_page < total_pages - 1:
+        if self._current_page < self._total_pages() - 1:
             self._current_page += 1
             self._render_page()
 
@@ -799,39 +844,44 @@ class App(tk.Tk):
         for i, e in enumerate(entries):
             e['var'].set(i != 0)
 
+    def _auto_select_scope(self):
+        """「一括選択範囲」のグループで、最大ファイル以外を選択する。"""
+        scope = self.scope_var.get()
+        if scope == SCOPE_VISIBLE:
+            self._auto_select_current_group()
+        elif scope == SCOPE_ALL:
+            self._auto_select_all()
+        else:
+            self._auto_select_page()
+
     def _auto_select_page(self):
-        """現在のページの全グループについて「最大以外を選択」を適用する。
-        未読み込み(プレースホルダー)のグループは先に読み込んでから処理する。"""
-        pending = list(self._group_frames)
+        self._select_in_groups(lambda: [g for _gi, g in self._page_groups()])
 
-        frames = self._group_frames
+    def _auto_select_all(self):
+        self._select_in_groups(lambda: [g for _gi, g in self._live_groups()])
 
-        def _do_select():
-            for gf in list(frames):
-                if gf.winfo_exists():
-                    self._auto_select_group(gf)
-
-        if not pending:
-            _do_select()
+    def _select_in_groups(self, get_groups):
+        """画像を画面に読み込まず、スキャン結果から選択する(全ページでも軽い)。
+        各グループはファイルの大きい順に並んでいるので、先頭以外を選ぶ。"""
+        if not get_groups():
+            messagebox.showinfo(APP_TITLE, '対象のグループがありません。')
             return
-
-        self._set_busy(True)
-
-        def _step():
-            # 処理の途中でページ移動などが起きたら、別の画面は選択しない。
-            if self._group_frames is not frames:
-                self._set_busy(False)
-                return
-            if not pending:
-                self._set_busy(False)
-                _do_select()
-                return
-            gf = pending.pop(0)
-            if gf.winfo_exists() and not gf._populated:
-                self._populate_group(gf)
-            self.after(10, _step)
-
-        _step()
+        self.configure(cursor='watch')
+        self.update_idletasks()
+        try:
+            # 無くなったファイルを先に除く(残すと、それが「最大」の扱いになる)
+            self._forget_paths({item[0] for g in get_groups() for item in g if not item[0].exists()})
+            self._refill_page()
+            groups = get_groups()
+            for group in groups:
+                self._selected_paths.discard(group[0][0])
+                self._selected_paths.update(item[0] for item in group[1:])
+            for e in self.card_widgets:
+                e['var'].set(e['path'] in self._selected_paths)
+        finally:
+            self.configure(cursor='')
+        self.action_msg_var.set(
+            f'{len(groups)}グループから最大ファイル以外を選択しました(選択中: {len(self._selected_paths)}枚)')
 
     def _visible_group_frames(self):
         if not self._group_frames:
@@ -921,6 +971,10 @@ class App(tk.Tk):
         self.regroup_btn.config(
             state='normal' if self._scan_items and str(self.scan_btn.cget('state')) == 'normal' else 'disabled')
         self._update_pager_label()
+        # 読み込み処理の途中で呼ばれることがあるので、詰め直しは後で行う。
+        if not self._refill_pending:
+            self._refill_pending = True
+            self.after_idle(self._refill_page)
 
     def _delete_selected(self):
         entries = self._get_selected_entries()
@@ -933,8 +987,13 @@ class App(tk.Tk):
         names = '\n'.join(str(e['path'].name) for e in entries[:10])
         more = '' if len(entries) <= 10 else f'\n...他{len(entries) - 10}枚'
         dest = 'ゴミ箱' if HAS_SEND2TRASH else '完全削除(元に戻せません)'
+        paths = {e['path'] for e in entries}
+        group_count = sum(1 for g in self._all_groups if any(item[0] in paths for item in g))
+        on_page = {item[0] for _gi, g in self._page_groups() for item in g}
+        summary = f'対象: {group_count}グループ / うち現在のページ以外: {len(paths - on_page)}枚'
         if not messagebox.askyesno(APP_TITLE,
-                                    f'{len(entries)}枚の画像を{dest}に送ります。\n\n{names}{more}\n\nよろしいですか?'):
+                                    f'{len(entries)}枚の画像を{dest}に送ります。\n{summary}'
+                                    f'\n\n{names}{more}\n\nよろしいですか?'):
             return
         errors = []
         done = []

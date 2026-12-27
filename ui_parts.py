@@ -19,10 +19,11 @@ class RoundedButton(tk.Canvas):
 
     def __init__(self, parent, text, command, *, radius=10, bg, fg='#ffffff',
                  hover_bg=None, disabled_bg=None, disabled_fg=None, font=None,
-                 padx=14, pady=8, fixed_width=None):
+                 padx=14, pady=8, fixed_width=None, border=None, stretch_y=False):
         self._text = text
         self._command = command
         self._radius = radius
+        self._border = border
         self._bg_color = bg
         self._hover_bg = hover_bg or self._shade(bg, -12)
         self._disabled_bg = disabled_bg or self._shade(bg, 30)
@@ -49,13 +50,25 @@ class RoundedButton(tk.Canvas):
             except Exception:
                 pass
 
-        self._photo_normal = ImageTk.PhotoImage(self._make_button_image(self._bg_color))
-        self._photo_hover = ImageTk.PhotoImage(self._make_button_image(self._hover_bg))
-        self._photo_disabled = ImageTk.PhotoImage(self._make_button_image(self._disabled_bg))
+        self._make_photos()
         self._render('normal')
+        if stretch_y:
+            self.bind('<Configure>', self._on_stretch)
         self.bind('<Button-1>', self._on_click)
         self.bind('<Enter>', self._on_enter)
         self.bind('<Leave>', self._on_leave)
+
+    def _make_photos(self):
+        self._photo_normal = ImageTk.PhotoImage(self._make_button_image(self._bg_color))
+        self._photo_hover = ImageTk.PhotoImage(self._make_button_image(self._hover_bg))
+        self._photo_disabled = ImageTk.PhotoImage(self._make_button_image(self._disabled_bg))
+
+    def _on_stretch(self, event):
+        """割り当てられた高さに合わせて、ボタンの画像を作り直す。"""
+        if event.height > self.SHADOW_H + 2 and event.height != self._bh:
+            self._bh = event.height
+            self._make_photos()
+            self._render('disabled' if self._state == 'disabled' else 'normal')
 
     def _shade(self, hex_color, amount):
         hex_color = hex_color.lstrip('#')
@@ -111,6 +124,9 @@ class RoundedButton(tk.Canvas):
         body_rgba = Image.new('RGBA', (w, body_h), (0, 0, 0, 0))
         body_rgba.paste(grad, (0, 0), mask)
         img.alpha_composite(body_rgba, (0, 1))
+        if self._border:
+            ImageDraw.Draw(img).rounded_rectangle(
+                [1, 1, w - 1, body_h], radius=r, outline=self._border, width=1)
         return img
 
     def _render(self, state):
