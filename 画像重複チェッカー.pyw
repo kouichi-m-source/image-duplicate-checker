@@ -280,7 +280,7 @@ class App(tk.Tk):
                 continue
             for child in gf.winfo_children():
                 child.destroy()
-            gf.configure(height=self.PLACEHOLDER_HEIGHT)
+            gf.configure(height=self._placeholder_height(gf._group_data))
             gf.pack_propagate(False)
             ph_label = tk.Label(gf, text=f'グループ {gf._group_index} ({len(gf._group_data)}枚) - スクロールすると読み込みます',
                                  bg=APP_BG, fg=MUTED_TEXT)
@@ -562,11 +562,27 @@ class App(tk.Tk):
         if any((not gf._populated) for gf in self._group_frames if gf.winfo_exists()):
             self.after(250, self._poll_visible_groups)
 
-    PLACEHOLDER_HEIGHT = 190
+    # グループ枠のうちサムネイル以外(見出し・余白・通常表示のファイル名など)のおおよその高さ。
+    # キーはコンパクト表示かどうか。
+    PLACEHOLDER_EXTRA = {True: 42, False: 88}
+
+    def _placeholder_height(self, group):
+        """読み込み前の仮枠の高さを、読み込み後の高さに近い値で見積もる。
+        読み込み後とずれると、スクロール中に表示位置が動くため。"""
+        disp = THUMB_SIZE_OPTIONS.get(self.thumb_size_var.get(), 150)
+        heights = []
+        for item in group:
+            thumb = item[5]
+            if thumb is None:
+                heights.append(disp)
+            else:
+                tw, th = thumb.size
+                heights.append(round(th * min(1.0, disp / max(tw, th))))
+        return max(heights, default=disp) + self.PLACEHOLDER_EXTRA[bool(self.compact_var.get())]
 
     def _create_group_placeholder(self, gi, group):
         gframe = tk.Frame(self.result_frame, bg=APP_BG, highlightbackground=BORDER,
-                           highlightthickness=1, bd=0, height=self.PLACEHOLDER_HEIGHT)
+                           highlightthickness=1, bd=0, height=self._placeholder_height(group))
         gframe.pack(fill='x', padx=4, pady=6)
         gframe.pack_propagate(False)
         ph_label = tk.Label(gframe, text=f'グループ {gi} ({len(group)}枚) - スクロールすると読み込みます',
@@ -620,24 +636,38 @@ class App(tk.Tk):
         for item in group:
             path, _phash, size_bytes, w, h, thumb = item
             self._add_card(row_frame, gframe, path, size_bytes, w, h, thumb=thumb, compact=compact)
+        # 画面外のグループは <Configure> がすぐに届かないので、ここで高さを合わせる。
+        row_frame.update_idletasks()
+        _canvas.configure(height=row_frame.winfo_reqheight())
 
     def _create_hscroll_row(self, parent):
         """グループ内のサムネイル行を横スクロール可能にするキャンバスを作る。
         横スクロールバーと、マウスドラッグ(左ボタンで掴んで横に送る)の両方に対応する。"""
         outer = ttk.Frame(parent)
         outer.pack(fill='x', expand=True)
-        canvas = tk.Canvas(outer, highlightthickness=0, bg=APP_BG)
+        # 高さを指定しないと Tk の初期値(約270px)になり、サムネイルの下に大きな隙間ができる。
+        canvas = tk.Canvas(outer, highlightthickness=0, bg=APP_BG, height=1)
         hbar = ttk.Scrollbar(outer, orient='horizontal', command=canvas.xview)
         canvas.configure(xscrollcommand=hbar.set)
         canvas.pack(side='top', fill='x', expand=True)
-        hbar.pack(side='top', fill='x')
         inner = ttk.Frame(canvas)
         canvas.create_window((0, 0), window=inner, anchor='nw')
 
-        def on_inner_configure(_e, c=canvas):
-            c.configure(scrollregion=c.bbox('all'))
+        def update_hscrollbar(c=canvas, bar=hbar, row=inner):
+            # 横に収まらないグループだけ横スクロールバーを出す。
+            if c.winfo_width() > 1 and row.winfo_reqwidth() > c.winfo_width():
+                if not bar.winfo_manager():
+                    bar.pack(side='top', fill='x')
+            else:
+                bar.pack_forget()
+                c.xview_moveto(0)
+
+        def on_inner_configure(_e, c=canvas, row=inner):
+            c.configure(scrollregion=c.bbox('all'), height=row.winfo_reqheight())
+            update_hscrollbar()
 
         inner.bind('<Configure>', on_inner_configure)
+        canvas.bind('<Configure>', lambda _e: update_hscrollbar())
         self._bind_drag_scroll(canvas, canvas)
         self._bind_drag_scroll(inner, canvas)
         canvas.bind('<Shift-MouseWheel>', lambda e, c=canvas: c.xview_scroll(int(-1 * (e.delta / 120)), 'units'))
