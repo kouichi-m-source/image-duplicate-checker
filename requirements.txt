@@ -2,9 +2,9 @@
 # 更新するときは、版を変えてビルドと動作を確認してから反映してください(Dependabotが更新の提案を出します)。
 # ここに無い依存は pip が自動で選びます。
 Pillow==13.0.0
-imagehash==4.3.2
+imagehash==5.0.3
 send2trash==2.2.0
 # 以下は imagehash が使うライブラリ。exeの中身が勝手に変わらないように固定しています。
-numpy==2.5.5
+numpy==2.6.0
 scipy==1.18.1
 PyWavelets==1.10.0
